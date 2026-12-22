@@ -1,0 +1,6 @@
+# alpha.4 PC experimental integration
+Baseline: alpha.2-hotfix.1. Mobile branches unchanged.
+Install using existing install_windows.bat / install_macos.sh; run using existing run scripts. localhost:8000.
+ECEF uses Cesium Globe; ECI uses independent textured ellipsoid with inverse TEME-to-pseudo-fixed rotation. Satellite and station coordinates transformed consistently; orbit samples in TEME. Approximate TEME, not precision ICRF. Texture orientation and rendering require browser verification. Space View is intended for 3D only; terrain, buildings, footprint, X-ray and map scale not supported there. Earth View retains existing map functionality. Camera collision detection disabled for experimental space navigation; avoid entering Earth.
+Camera controller separates frame and free/single/group tracking; tracking translates camera by target center displacement, not continuous zoom fitting. Fit is a one-shot action. Popup cap removed; auto grid, scrollable compact windows, pin, close all. Pinned windows may overlap; large counts may overflow; not a complete collision solver. 
+Acceptance: select both planes, open 16 popups; tile and close; switch ECI at 3600x, observe texture rotation and station; single/group/fit/release must retain frame; switch back ECEF and check map, coverage and LOS. Check Windows and macOS, 3D only. 

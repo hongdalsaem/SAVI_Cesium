@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {design,defaults,tle,footprint} from '../js/model.js';
+test('16 satellites in 2 planes',()=>{const s=design(defaults);assert.equal(s.length,16);assert.equal(s[8].raan,90);assert.equal(s[8].anomaly,22.5);assert.equal(s[1].anomaly,45)});
+test('TLE fixed columns and checksum',()=>{const lines=tle(design(defaults)[0],0,new Date('2026-12-03T00:00:00Z'));for(const l of lines){assert.equal(l.length,69);assert.equal(Number(l[68]),[...l.slice(0,68)].reduce((a,c)=>a+(/[0-9]/.test(c)?Number(c):c==='-'?1:0),0)%10)}assert.equal(lines[1].slice(52,63).trim().length,11)});
+test('footprint shrinks with elevation',()=>assert.ok(footprint(600,10)>footprint(600,30)));test('invalid scenario',()=>assert.throws(()=>design({...defaults,count:1.5})));

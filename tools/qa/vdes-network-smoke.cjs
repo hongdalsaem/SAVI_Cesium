@@ -1,0 +1,38 @@
+const {chromium}=require('playwright');const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');
+(async()=>{const b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader']});try{
+ const page=await b.newPage({viewport:{width:1600,height:950},acceptDownloads:true});const errors=[],requests=[];page.on('request',r=>requests.push(r.url()));page.on('pageerror',e=>{errors.push(String(e));console.error(e)});page.on('dialog',d=>d.accept());page.setDefaultTimeout(45000);
+ const click=name=>page.getByRole('button',{name,exact:true}).click(),form=page.locator('.designerForm'),status=page.locator('.designerStatus'),vd=page.locator('#vdesNetworkRow input');
+ await page.goto('http://127.0.0.1:8000/',{waitUntil:'networkidle',timeout:45000});await page.waitForSelector('#satlist label');await page.locator('#imagery').selectOption('local');
+ assert.deepEqual(await page.locator('main > aside').last().locator('h3').allTextContents(),['SATELLITE NETWORKS+','VDES SATELLITES','ARCTIC VESSELS']);
+ assert.equal(await page.locator('#networkList input').count(),6);assert.equal(await vd.isChecked(),true);assert.match(await page.locator('#vdesNetworkRow').innerText(),/VDES16|VDES\s+16/);assert.ok(requests.some(u=>u.endsWith('/data/VDES_16sat_2planes_20261211.tle')));
+ assert.equal(await page.locator('#satlist details').count(),2);
+ await page.locator('#shipAll').click();await page.locator('#shipPopups').click();
+ await vd.uncheck();assert.equal(await page.locator('#popups article:visible').count(),6);assert.match(await page.locator('#popups').innerText(),/VDES HIDDEN/);assert.equal(await page.locator('#satlist input:checked').count(),1);
+ await vd.check();assert.equal(await page.locator('#popups article:visible').count(),7);console.log('PASS VDES network hide/show, ship LOS status, selected SAT popup restored');
+ await page.locator('#scenarioOpen').click();
+ assert.deepEqual(await page.locator('.designerTabs button').allTextContents(),['Networks','Ground stations','Vessels','Routes']);
+ assert.equal(await page.getByRole('button',{name:'Edit VDES orbital planes',exact:true}).count(),0);
+ const fields=()=>form.locator('[data-field],input[type=file]').evaluateAll(ns=>ns.map(n=>({field:n.dataset.field||'file',tag:n.tagName,type:n.getAttribute('type'),label:n.closest('label')?.firstChild?.textContent?.trim()||n.getAttribute('aria-label')})));
+ await click('ONEWEB');const common=await fields();assert.deepEqual(common.map(x=>x.field),['name','source','color','enabled','el','file','tle']);
+ await click('VDES');assert.deepEqual(await fields(),common);assert.equal(await form.locator('.designerHint').count(),1);
+ assert.equal(await form.getByLabel('Network name').inputValue(),'VDES');assert.equal(await form.getByLabel('Network name').getAttribute('readonly'),'');
+ assert.equal(await form.getByLabel('Orbit source').inputValue(),'tle');assert.equal(await form.locator('textarea').inputValue(),fs.readFileSync('data/VDES_16sat_2planes_20261211.tle','utf8').replace(/\r\n/g,'\n'));
+ assert.equal(await form.getByRole('button',{name:'Edit VDES orbital planes'}).count(),0);assert.equal(await form.getByRole('button',{name:'Load bundled 16-satellite TLE'}).count(),0);
+ assert.match(await form.locator('.designerTleStatus').innerText(),/16 valid TLE/);
+ await form.getByLabel('Minimum elevation (°)').fill('15');await click('Apply changes');assert.match(await status.innerText(),/Scenario applied/);assert.equal(await form.getByLabel('Minimum elevation (°)').inputValue(),'15');
+ assert.equal(await page.locator('#satlist input').count(),16);assert.equal(await page.locator('#satlist details').count(),2);assert.equal(await page.locator('#popups article:visible').count(),7);assert.equal(await page.locator('#satlist input:checked').count(),1);
+ console.log('PASS ONEWEB/VDES exact field order, types and labels; TLE mode has no extra VDES controls; elevation applied and popup preserved');
+ // Test file import and exported source.
+ await form.locator('input[type=file]').setInputFiles(path.join(process.cwd(),'data','VDES_16sat_2planes_20261211.tle'));await page.waitForFunction(()=>document.querySelector('.designerStatus').textContent.includes('16 valid TLE pairs imported'));await click('Apply changes');
+ const event=page.waitForEvent('download');await click('Export JSON');const d=await event;const json=JSON.parse(fs.readFileSync(await d.path(),'utf8'));assert.equal(json.networks.find(n=>n.id==='VDES').source,'tle');assert.equal(json.networks.find(n=>n.id==='VDES').tle,fs.readFileSync('data/VDES_16sat_2planes_20261211.tle','utf8'));console.log('PASS local file import and full JSON export');
+ const two=fs.readFileSync('data/VDES_16sat_2planes_20261211.tle','utf8').split(/\r?\n/).slice(0,6).join('\r\n')+'\r\n';
+ await form.locator('input[type=file]').setInputFiles({name:'vdes-2.tle',mimeType:'text/plain',buffer:Buffer.from(two)});await page.waitForFunction(()=>document.querySelector('.designerStatus').textContent.includes('2 valid TLE pairs imported'));assert.equal(await page.locator('#satlist input').count(),16);await click('Apply changes');assert.equal(await page.locator('#satlist input').count(),2);
+ await click('Reset to baseline');await click('Apply changes');assert.equal(await page.locator('#satlist input').count(),16);await click('VDES');assert.equal(await form.getByLabel('Orbit source').inputValue(),'tle');console.log('PASS replacement TLE changes active count and reset restores bundled 16');
+ await form.getByLabel('Orbit source').selectOption('planes');await click('Edit VDES orbital planes');assert.equal(await page.locator('.designerBreadcrumb').innerText(),'VDES / Orbital planes');assert.equal(await page.locator('.designerTabs .active').innerText(),'Networks');
+ await form.getByLabel('Satellite count').fill('3');await click('← VDES settings');assert.equal(await page.locator('.designerRecord strong').innerText(),'VDES');
+ assert.equal(await page.locator('.designerSubnav').isHidden(),true);assert.equal(await page.locator('.designerBadge').innerText(),'DRAFT');await click('Edit VDES orbital planes');assert.equal(await form.getByLabel('Satellite count').inputValue(),'3');
+ assert.equal(await page.locator('#satlist input').count(),16);await click('Apply changes');assert.equal(await page.locator('#satlist input').count(),11);
+ await click('← VDES settings');await form.getByLabel('Orbit source').selectOption('tle');await click('Apply changes');assert.equal(await page.locator('#satlist input').count(),16);
+ await page.locator('#frame').selectOption('eci');await page.locator('#groupTrack').click();assert.equal(await page.locator('#frame').inputValue(),'eci');
+ await vd.uncheck();await vd.check();assert.equal(await page.locator('#frame').inputValue(),'eci');assert.equal(await page.locator('#error').innerText(),'Ready');assert.deepEqual(errors,[]);console.log('PASS nested VDES editor, draft retention, source switch, ECI tracking and hide/show');
+ }finally{await b.close()}})().catch(e=>{console.error(e);process.exitCode=1});

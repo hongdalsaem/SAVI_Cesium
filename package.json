@@ -1,0 +1,16 @@
+{
+  "name": "savi-cesium",
+  "version": "0.1.0-alpha.6-dev.2-hotfix.7",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node tools/server.js",
+    "test": "node --test tests/*.test.js",
+    "setup": "node tools/texture.js"
+  },
+  "dependencies": {
+    "cesium": "1.127.0",
+    "satellite.js": "5.0.0",
+    "jpeg-js": "0.4.4"
+  }
+}

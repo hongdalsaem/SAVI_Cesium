@@ -1,0 +1,18 @@
+SAVI-Cesium alpha.6-dev.2-hotfix.7 — ECI Full Globe Compatibility
+Base: alpha.6-dev.2-hotfix.6 SHA-256
+942c6b9f5c6291696d190d69205fa8829b34cf8bb15acd461b1cd414feaa5958
+Previous archives unchanged.
+Environment: Linux Node.js 24.24.0, headless Chromium 158, WebGL2 SwiftShader.
+PASS 49/49 Node tests, including complete UV seam and pole coverage, valid
+     16-bit indices, outward winding on both longitude hemispheres.
+PASS full-disk raster test on the new renderer: 12 grid views (six camera
+     axes at 00 UTC; equator/isometric at 06, 12 and 18 UTC), local texture
+     and actual rotation between timestamps, X-Ray and ECEF/ECI reentry.
+PASS final code quick raster regression: 00/18 UTC, local texture/rotation,
+     X-Ray, depth/pick, ECEF/ECI reentry, no page/render errors.
+ECI ellipsoid uses one full indexed GPU draw; no Cesium generic Primitive
+longitude splitting. Local texture fallback is grid. No changes to SGP4,
+network workers/density, vessel LOS, or scenario engine.
+Native Safari/macOS GPU unavailable in test environment. The user-reported
+half-globe screenshot is consistent with hemisphere geometry disappearing;
+the precise Safari root cause is not proven. Verify on native Safari.

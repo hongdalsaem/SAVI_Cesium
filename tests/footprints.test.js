@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {capBoundary} from '../js/render/footprints.js';import {footprint} from '../js/model.js';
+for(const [lat,lon] of [[0,0],[Math.PI/2,0],[-Math.PI/2,0],[.4,Math.PI-.01]])test(`cap boundary ${lat}, ${lon}`,()=>{const a=footprint(600,10),p=capBoundary(lat,lon,a);assert.equal(p.length,96);for(const [x,y] of p){assert.ok(Number.isFinite(x)&&Number.isFinite(y));const dot=Math.sin(lat)*Math.sin(y)+Math.cos(lat)*Math.cos(y)*Math.cos(x-lon);assert.ok(Math.abs(dot-Math.cos(a))<1e-12);}});

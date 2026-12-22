@@ -1,0 +1,10 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {baseline,validate,clone} from '../js/scenario/model.js';
+import {mergeLiveVisibility,changesBetween,routePoints,clampWindow} from '../js/scenario/editSession.js';
+test('network sidebar changes survive unrelated designer apply',()=>{const a=baseline(),draft=clone(a),live=clone(a);draft.stations.push({id:'ABC',name:'ABC',lat:0,lon:0,height:0});live.networks[0].enabled=true;const out=mergeLiveVisibility(draft,a,live);assert.equal(out.networks[0].enabled,true);assert.equal(draft.networks[0].enabled,false);});
+test('explicit imported or reset visibility overrides live value',()=>{const a=baseline(),live=clone(a);live.networks[0].enabled=true;assert.equal(mergeLiveVisibility(a,a,live,true).networks[0].enabled,false);});
+test('change mask distinguishes network, orbital plane and route rebuilds',()=>{const a=baseline(),b=clone(a);b.networks[0].color='#ffffff';assert.deepEqual(changesBetween(a,b),{planes:false,el:false,networks:true,stations:false,vessels:false,routes:false});b.routes[0].name='Renamed';assert.equal(changesBetween(a,b).routes,true);});
+test('waypoint draft parser tolerates blank lines but rejects malformed and one-point route',()=>{assert.deepEqual(routePoints('129, 35\n\n4, 52\n'),[[129,35],[4,52]]);assert.throws(()=>routePoints('129,35\nwrong'));assert.throws(()=>routePoints('12,24'));});
+test('editor stays inside visible viewport',()=>{assert.deepEqual(clampWindow(900,650,500,400,1200,800),{left:700,top:400});assert.deepEqual(clampWindow(-200,-30,500,400,1200,800),{left:0,top:0});});
+test('vessel IDs cannot collide with VDES pick targets',()=>{const s=baseline();s.vessels[0].id='VDES-P1-1';assert.throws(()=>validate(s),/conflicts/);});
+test('explicit visibility toggle wins when final value equals original',()=>{const a=baseline(),live=clone(a);live.networks[0].enabled=true;assert.equal(mergeLiveVisibility(a,a,live,false,new Set(['IRIDIUM'])).networks[0].enabled,false);});

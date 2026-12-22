@@ -1,0 +1,81 @@
+import {baseline,clone,validate,parseTLE,MAX_TLE_BYTES,MAX_TLE_RECORDS,MAX_SCENARIO_BYTES,MAX_VDES_RECORDS,vdesNetwork,vdesSatellites} from '../scenario/model.js';
+import {mergeLiveVisibility,routePoints,clampWindow} from '../scenario/editSession.js';
+const tabs=[['networks','Networks'],['stations','Ground stations'],['vessels','Vessels'],['routes','Routes']];
+const fields={
+ networks:[['name','Network name'],['source','Orbit source',['tle','synthetic']],['color','Network color','color'],['enabled','Visible on globe','checkbox'],['el','Minimum elevation (°)','number',0,89],['tle','TLE data (name + two lines)','textarea'],['alt','Demo altitude (km)','number',200,36000],['inc','Demo inclination (°)','number',0,180],['planes','Demo planes','number',1,24,1],['count','Demo satellites / plane','number',1,100,1]],
+ planes:[['name','Plane name'],['alt','Altitude (km)','number',200,20000],['inc','Inclination (°)','number',0,180],['count','Satellite count','number',1,24,1],['raan','RAAN (°)','number',0,360],['phase','Initial phase (°)','number',0,360]],
+ stations:[['name','Station name'],['lat','Latitude (°)','number',-90,90],['lon','Longitude (°)','number',-180,180],['height','Height (m)','number',0,10000]],
+ vessels:[['name','Vessel name'],['routeId','Assigned route','routes'],['knots','Speed (knots)','number',0,80],['phase','Round-trip phase (0–2)','number',0,2]],
+ routes:[['name','Route name'],['points','Waypoints — longitude, latitude','waypoints']]
+};
+const hints={networks:'Manage VDES and commercial satellite networks. TLE import is local; designed orbits are illustrative.',planes:'VDES only · independent circular SGP4 orbital planes. Commercial network orbits are unaffected.',stations:'WGS84 fixed markers · RF/link analysis not included.',vessels:'Phase 0 = departure, 1 = return departure, 2 = round trip complete.',routes:'One longitude, latitude pair per line. Illustrative only; not for navigation.'};
+const el=(tag,text,cls)=>{const a=document.createElement(tag);if(text!=null)a.textContent=text;if(cls)a.className=cls;return a};
+const button=(text,fn,cls)=>{const b=el('button',text,cls);b.type='button';b.onclick=fn;return b};
+const infoButton=(text,label,fn)=>{const b=button(text,fn);b.title=label;b.setAttribute('aria-label',label);return b};
+export function scenarioDesigner({get,apply,reset=baseline}){
+ let draft,opened,tab='networks',picked=null,dirty=false,explicitVisibility=false,session=0,serial=0;
+ const routeText=new Map(),selection=new Map(),touchedVisibility=new Set();
+ const host=document.getElementById('scenarioWindow'),trigger=document.getElementById('scenarioOpen');
+ const title=el('div',null,'designerTitle'),body=el('div',null,'designerBody'),nav=el('nav',null,'designerTabs'),subnav=el('div',null,'designerSubnav'),content=el('div',null,'designerContent'),status=el('div','','designerStatus'),footer=el('div',null,'designerFooter'),summary=el('div',null,'designerSummary'),badge=el('span','LIVE','designerBadge');
+ const minimize=infoButton('−','Minimize designer',()=>setMinimized(!body.hidden)),closeButton=infoButton('×','Close designer',close);
+ title.append(el('strong','SCENARIO DESIGNER'),el('span','alpha.6 / DEV.2 HF.6','designerVersion'),badge,minimize,closeButton);
+ host.append(title,body);body.append(summary,nav,subnav,content,status,footer);status.setAttribute('role','status');status.setAttribute('aria-live','polite');trigger.setAttribute('aria-controls','scenarioWindow');trigger.setAttribute('aria-expanded','false');
+ function message(text,failed=false){status.textContent=text;status.classList.toggle('failed',failed)}
+ function showError(e){message(e.message||String(e),true)}
+ function updateSummary(){let count='—';try{count=vdesSatellites(draft).length}catch{}summary.replaceChildren();for(const [label,num] of [['NETWORKS',draft.networks.length],['VDES SAT',count],['STATIONS',draft.stations.length],['VESSELS',draft.vessels.length],['ROUTES',draft.routes.length]]){const box=el('div',null,'designerMetric');box.append(el('span',label),el('strong',String(num)));summary.append(box)}}
+ function changed(){dirty=true;badge.textContent='DRAFT';badge.classList.add('dirty');message('Unsaved draft • active simulation unchanged');updateSummary();applyButton.disabled=false;}
+ function clean(){dirty=false;badge.textContent='LIVE';badge.classList.remove('dirty');applyButton.disabled=true;}
+ function setMinimized(on){body.hidden=on;host.classList.toggle('minimized',on);minimize.textContent=on?'□':'−';minimize.title=on?'Restore designer':'Minimize designer';minimize.setAttribute('aria-label',minimize.title);requestAnimationFrame(keepOnScreen);}
+ function keepOnScreen(){if(host.hidden)return;const r=host.getBoundingClientRect(),p=clampWindow(r.left,r.top,r.width,r.height,innerWidth,innerHeight);if(Math.abs(p.left-r.left)>1||Math.abs(p.top-r.top)>1){host.style.transform='none';host.style.left=p.left+'px';host.style.top=p.top+'px';}}
+ function close(){if(dirty&&!confirm('Discard unapplied scenario changes?'))return;session++;host.hidden=true;trigger.setAttribute('aria-expanded','false');draft=null;routeText.clear();dirty=false;trigger.focus();}
+ function open(){if(!host.hidden){setMinimized(false);return;}session++;draft=clone(get());opened=clone(draft);explicitVisibility=false;touchedVisibility.clear();routeText.clear();picked=selection.get(tab)||null;host.hidden=false;trigger.setAttribute('aria-expanded','true');setMinimized(false);clean();message('Editing a draft • simulation continues');render();focusNav();requestAnimationFrame(keepOnScreen);}
+ trigger.onclick=open;
+ function add(){const id=tab.slice(0,-1)+'-'+Date.now().toString(36)+'-'+(++serial);const defaults={networks:{name:'New network',color:'#a2b0b5',enabled:false,source:'tle',tle:'',alt:1000,inc:80,planes:1,count:4,el:10},planes:{name:'New plane',alt:600,inc:85,count:8,raan:0,phase:0},stations:{name:'New station',lat:0,lon:0,height:0},vessels:{name:'New vessel',knots:15,phase:0,routeId:draft.routes[0]?.id||''},routes:{name:'New route',points:[[0,0],[1,1]]}};
+ draft[tab].push({id,...defaults[tab]});picked=id;changed();render();content.querySelector('[data-field=name]')?.focus();}
+ function focusNav(){(tab==='planes'?subnav.querySelector('button'):nav.querySelector('.active'))?.focus();}
+ function navigate(key){if(picked)selection.set(tab,picked);if(tab==='planes'&&key==='networks')selection.set('networks','VDES');tab=key;picked=selection.get(tab)||null;render();focusNav();}
+ function render(){if(tab==='planes'&&vdesNetwork(draft).source!=='planes'){tab='networks';picked='VDES';}updateSummary();nav.replaceChildren();for(const [key,label] of tabs){const b=button(label,()=>navigate(key));const active=key===tab||(tab==='planes'&&key==='networks');b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));nav.append(b)}
+ subnav.hidden=tab!=='planes';subnav.replaceChildren();if(tab==='planes'){subnav.append(button('← VDES settings',()=>navigate('networks'),'designerBack'),el('span','VDES / Orbital planes','designerBreadcrumb'));}
+ content.replaceChildren();const list=el('div',null,'designerList'),form=el('div',null,'designerForm');content.append(list,form);const rows=draft[tab];if(!rows.some(r=>r.id===picked))picked=rows[0]?.id;const row=rows.find(r=>r.id===picked);
+ const isVDES=tab==='networks'&&row?.id==='VDES';const listTop=el('div',null,'designerListTop');listTop.append(el('span',rows.length+' ITEMS'),button('+ Add',add,'designerAdd'));list.append(listTop);
+ let rowButton;
+ for(const r of rows){const b=button(r.name,()=>{picked=r.id;selection.set(tab,picked);render()});b.classList.toggle('active',r.id===picked);b.setAttribute('aria-pressed',String(r.id===picked));if(r.id===picked)rowButton=b;if(tab==='networks'){const sw=el('span',null,'designerSwatch');sw.style.background=r.color;b.prepend(sw);}list.append(b)}
+ const hint=el('p',hints[tab],'designerHint');form.append(hint);
+ function field(label,input){const l=el('label',label);l.append(input);form.append(l);return l;}
+ function numberInput(val,min,max,step='any'){const i=el('input');i.type='number';i.min=min;i.max=max;i.step=step;i.required=true;i.value=Number.isFinite(val)?val:'';return i;}
+ if(tab==='planes'){if(vdesNetwork(draft).source==='tle')form.append(el('p','VDES uses imported TLEs. These stored design planes become active only when Orbit source = Designed orbital planes.','designerTleStatus'));const i=numberInput(draft.el,0,89);i.oninput=()=>{draft.el=i.value===''?NaN:Number(i.value);changed()};field('VDES minimum elevation (°)',i);}
+ if(!row){form.append(el('p','No entries. Use + Add.','designerEmpty'));return;}
+ const heading=el('div',null,'designerRecord'),recordName=el('strong',row.name);heading.append(recordName,el('span',row.id,'designerId'));form.append(heading);
+ let tleStatus=null;const compactTLE=tab==='networks'&&row.source==='tle'&&(row.tle||'').length>256*1024;
+ function checkTLE(){if(!tleStatus)return;try{const n=parseTLE(row.tle).length;if(isVDES&&n>MAX_VDES_RECORDS)throw Error('VDES supports up to '+MAX_VDES_RECORDS+' TLE records');tleStatus.textContent=n?n.toLocaleString('en-US')+' valid TLE pairs · '+(new TextEncoder().encode(row.tle).length/1024/1024).toFixed(2)+' MiB · source freshness not verified':'No TLE loaded · up to 10 MiB / '+(isVDES?MAX_VDES_RECORDS:MAX_TLE_RECORDS).toLocaleString('en-US')+' records';tleStatus.classList.remove('failed');}catch(e){tleStatus.textContent=e.message;tleStatus.classList.add('failed')}}
+ for(let [key,label,type='text',min,max,step='any'] of fields[tab]){
+ if(isVDES&&key==='source')type=['tle','planes'];
+ if(tab==='networks'&&((key==='tle'&&row.source!=='tle')||(['alt','inc','planes','count'].includes(key)&&row.source!=='synthetic')))continue;
+ let input;
+ if(Array.isArray(type)||type==='routes'){input=el('select');const opts=type==='routes'?[['','Select a route'],...draft.routes.map(r=>[r.id,r.name])]:type.map(x=>[x,x==='tle'?'TLE (manual import)':x==='planes'?'Designed orbital planes':'Synthetic demo']);for(const [val,name] of opts){const o=el('option',name);o.value=val;input.append(o)}input.value=row[key];}
+ else if(type==='textarea'||type==='waypoints'){input=el('textarea');input.rows=type==='waypoints'?9:4;input.value=type==='waypoints'?(routeText.get(row.id)??row[key].map(p=>p.join(', ')).join('\n')):(key==='tle'&&compactTLE?row.tle.slice(0,1200)+'\n… full catalog retained; preview only …':row[key]);input.spellcheck=false;if(key==='tle'&&compactTLE)input.readOnly=true;}
+ else if(type==='number')input=numberInput(isVDES&&key==='el'?draft.el:row[key],min,max,step);
+ else{input=el('input');input.type=type;if(type==='checkbox')input.checked=row[key];else input.value=row[key];if(key==='name'){input.maxLength=80;input.required=true}}
+ input.dataset.field=key;
+ if(isVDES&&key==='name'){input.readOnly=true;input.title='Reserved VDES network name';}
+ if(isVDES&&key==='color')input.title='VDES first-plane color; other plane colors remain distinct';
+ input.oninput=()=>{if(isVDES&&key==='name')return;changed();if(isVDES&&key==='el'){draft.el=input.value===''?NaN:Number(input.value);return;}if(type==='waypoints'){routeText.set(row.id,input.value);try{row.points=routePoints(input.value);input.removeAttribute('aria-invalid')}catch(e){input.setAttribute('aria-invalid','true');showError(e)}}else row[key]=type==='checkbox'?input.checked:type==='number'?(input.value===''?NaN:Number(input.value)):input.value;
+ if(key==='name'){recordName.textContent=row.name||'Unnamed';if(rowButton){const sw=rowButton.querySelector('.designerSwatch');rowButton.replaceChildren();if(sw)rowButton.append(sw);rowButton.append(row.name||'Unnamed')}}
+ if(key==='enabled')touchedVisibility.add(row.id);
+ if(key==='color'&&rowButton?.querySelector('.designerSwatch'))rowButton.querySelector('.designerSwatch').style.background=row.color;
+ if(key==='tle')checkTLE();updateSummary();if(key==='source')render();};
+ if(type==='number')input.title=min+' – '+max;
+ const labelEl=field(label,input);if(type==='textarea'||type==='waypoints')labelEl.classList.add('designerWide');
+ if(key==='tle'){tleStatus=el('p','','designerTleStatus');form.append(tleStatus);checkTLE();const file=el('input');file.type='file';file.accept='.txt,.tle,.2le,.3le,.dat';file.setAttribute('aria-label','Import TLE file');file.onchange=async()=>{const token=session;try{const f=file.files[0];if(!f)return;if(f.size>MAX_TLE_BYTES)throw Error('TLE file exceeds 10 MiB ('+(f.size/1024/1024).toFixed(2)+' MiB)');message('Reading '+f.name+' · '+(f.size/1024/1024).toFixed(2)+' MiB');const text=await f.text();if(token!==session||!draft?.networks.includes(row))return;const parsed=parseTLE(text);if(!parsed.length)throw Error('No TLE records found');if(isVDES&&parsed.length>MAX_VDES_RECORDS)throw Error('VDES supports up to '+MAX_VDES_RECORDS+' TLE records');row.tle=text;changed();if(tab==='networks'&&picked===row.id)render();message(parsed.length.toLocaleString('en-US')+' valid TLE pairs imported into draft');}catch(e){if(token===session)showError(e)}};form.insertBefore(file,labelEl);if(compactTLE){form.append(el('p','Large catalog preview only · full data is preserved for Apply / Export JSON.','designerTleStatus'),button('Clear TLE / paste replacement',()=>{if(confirm('Clear this TLE catalog in the draft?')){row.tle='';changed();render()}}));}}
+ }
+ if(isVDES){if(row.source==='planes')form.append(button('Edit VDES orbital planes',()=>navigate('planes'),'designerVDESPlanes'));return;}const del=button('Delete '+row.name,()=>{if(tab==='routes'&&draft.vessels.some(s=>s.routeId===row.id)){showError('Route is assigned to a vessel. Reassign or delete the vessel first.');return;}if(!confirm('Delete '+row.name+' from draft?'))return;draft[tab]=rows.filter(r=>r.id!==picked);routeText.delete(row.id);picked=null;changed();render()},'designerDelete');form.append(del);
+ }
+ function validated(){for(const [id,text] of routeText){const r=draft.routes.find(r=>r.id===id);if(r){try{r.points=routePoints(text)}catch(e){throw Error(r.name+': '+e.message)}}}validate(draft);return validate(mergeLiveVisibility(draft,opened,get(),explicitVisibility,touchedVisibility));}
+ const file=el('input');file.type='file';file.accept='.json';file.hidden=true;file.setAttribute('aria-label','Import scenario JSON');file.onchange=async()=>{const token=session;try{const f=file.files[0];if(!f)return;if(dirty&&!confirm('Replace current draft?'))return;if(f.size>MAX_SCENARIO_BYTES)throw Error('Scenario JSON exceeds 64 MiB');const next=validate(JSON.parse(await f.text()));if(token!==session)return;draft=next;routeText.clear();explicitVisibility=true;picked=null;changed();render()}catch(e){if(token===session)showError(e)}finally{file.value=''}};
+ const applyButton=button('Apply changes',()=>{try{const data=validated();apply(data);draft=clone(get());opened=clone(draft);routeText.clear();explicitVisibility=false;touchedVisibility.clear();clean();message('Scenario applied • active simulation updated');render()}catch(e){showError(e)}},'designerApply');
+ footer.append(file,button('Import JSON',()=>file.click()),button('Export JSON',()=>{try{const json=validated(),url=URL.createObjectURL(new Blob([JSON.stringify(json,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download='savi-scenario.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){showError(e)}}),button('Reset to baseline',()=>{if(confirm('Restore default scenario (bundled VDES TLE) in draft?')){draft=reset();routeText.clear();explicitVisibility=true;picked=null;changed();render()}}),el('span',null,'designerSpacer'),button('Cancel',close),applyButton);
+ title.onpointerdown=e=>{if(e.target.closest('button'))return;title.setPointerCapture(e.pointerId);const rect=host.getBoundingClientRect(),dx=e.clientX-rect.left,dy=e.clientY-rect.top;host.style.transform='none';title.onpointermove=m=>{const p=clampWindow(m.clientX-dx,m.clientY-dy,host.offsetWidth,host.offsetHeight,innerWidth,innerHeight);host.style.left=p.left+'px';host.style.top=p.top+'px'};title.onpointerup=title.onpointercancel=()=>{title.onpointermove=null}};
+ new ResizeObserver(keepOnScreen).observe(host);window.addEventListener('resize',keepOnScreen);
+ host.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close()}});
+ return {open};
+}

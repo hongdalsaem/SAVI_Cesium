@@ -1,0 +1,7 @@
+export const defaults={alt:600,inc:85,planes:2,count:8,raan:90,phase:22.5,el:10};
+export const R=6371, MU=398600.4418;
+export const wrap=x=>((x%360)+360)%360;
+export function design(c){for(const [k,min,max] of [['alt',200,20000],['inc',0,180],['planes',1,12],['count',1,24],['raan',0,360],['phase',0,360],['el',0,89]])if(!Number.isFinite(c[k])||c[k]<min||c[k]>max)throw Error(`Invalid ${k}`);if(!Number.isInteger(c.planes)||!Number.isInteger(c.count))throw Error('Integer counts required');return Array.from({length:c.planes*c.count},(_,i)=>{const p=Math.floor(i/c.count),s=i%c.count;return {id:`VDES-P${p+1}-${s+1}`,plane:p,raan:wrap(p*c.raan),anomaly:wrap(s*360/c.count+p*c.phase),inc:c.inc,alt:c.alt,period:2*Math.PI*Math.sqrt((6378.137+c.alt)**3/MU)};});}
+export function footprint(h,e){const a=e*Math.PI/180;return Math.acos(R/(R+h)*Math.cos(a))-a;}
+export function checksum(s){return s+[...s].reduce((n,c)=>n+(/[0-9]/.test(c)?Number(c):c==='-'?1:0),0)%10;}
+export function tle(s,i,epoch){const id=String(90000+i).padStart(5,'0'),year=String(epoch.getUTCFullYear()%100).padStart(2,'0'),day=((epoch-Date.UTC(epoch.getUTCFullYear(),0,1))/86400000+1).toFixed(8).padStart(12,'0');const angle=x=>x.toFixed(4).padStart(8,' ');return [checksum(`1 ${id}U 26001A   ${year}${day}  .00000000  00000-0  00000-0 0  999`),checksum(`2 ${id} ${angle(s.inc)} ${angle(s.raan)} 0000000   0.0000 ${angle(s.anomaly)} ${(86400/s.period).toFixed(8).padStart(11,' ')}00001`)];}
