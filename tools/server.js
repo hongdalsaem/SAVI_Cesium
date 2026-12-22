@@ -1,0 +1,5 @@
+import http from 'node:http';import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('../',import.meta.url));
+const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.jpg':'image/jpeg','.png':'image/png','.svg':'image/svg+xml','.wasm':'application/wasm','.xml':'application/xml','.ktx2':'image/ktx2'};
+http.createServer((req,res)=>{try{let p=decodeURIComponent(new URL(req.url,'http://localhost').pathname);if(p==='/')p='/index.html';if(!/^\/(index\.html$|js\/|css\/|data\/|node_modules\/(cesium\/Build\/Cesium\/|satellite\.js\/dist\/))/.test(p))throw Error('Not found');const f=path.resolve(root,'.'+p);if(!f.startsWith(root)||!fs.statSync(f).isFile())throw Error('Not found');res.writeHead(200,{'Content-Type':mime[path.extname(f)]||'application/octet-stream','Cache-Control':'no-cache'});fs.createReadStream(f).pipe(res);}catch{res.writeHead(404);res.end('Not found');}}).listen(8000, process.env.SAVI_HOST || '127.0.0.1',
+    () => console.log('SAVI-Cesium Server: Port 8000'));
