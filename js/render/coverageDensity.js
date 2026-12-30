@@ -24,12 +24,23 @@ export function coverageGrid(caps,w=WIDTH,h=HEIGHT){
  for(let y=0;y<h;y++){let n=0;for(let x=0;x<w;x++){n+=diff[y*(w+1)+x];out[y*w+x]=n;}}
  return out;
 }
-export function compositeDensity(groups,w=WIDTH,h=HEIGHT){
- const n=w*h,rgba=new Uint8Array(n*4),r=new Float32Array(n),g=new Float32Array(n),b=new Float32Array(n),weight=new Float32Array(n);
- for(const group of groups){const grid=coverageGrid(group.caps,w,h);const scale=Math.max(1,group.caps.reduce((sum,p)=>sum+(1-Math.cos(p.angle))/2,0)/2);for(let i=0;i<n;i++){const a=1-Math.exp(-grid[i]/scale);r[i]+=group.color.red*a;g[i]+=group.color.green*a;b[i]+=group.color.blue*a;weight[i]+=a;}}
- for(let i=0;i<n;i++){const a=weight[i];if(a>0){rgba[4*i]=Math.round(255*r[i]/a);rgba[4*i+1]=Math.round(255*g[i]/a);rgba[4*i+2]=Math.round(255*b[i]/a);rgba[4*i+3]=Math.round(255*Math.min(1,a));}}
- return rgba;
+// Premultiplied RGB sums plus *unclamped* weight. Independent lanes can
+// contribute asynchronously while preserving the original color mixture.
+export function densityAccum(groups,w=WIDTH,h=HEIGHT){
+ const n=w*h,out=new Float32Array(n*4);
+ for(const group of groups){const grid=coverageGrid(group.caps,w,h),scale=Math.max(1,group.caps.reduce((sum,p)=>sum+(1-Math.cos(p.angle))/2,0)/2);
+  for(let i=0;i<n;i++){const a=1-Math.exp(-grid[i]/scale),j=4*i;out[j]+=group.color.red*a;out[j+1]+=group.color.green*a;out[j+2]+=group.color.blue*a;out[j+3]+=a;}
+ }
+ return out;
 }
+export function mixDensity(parts,w=WIDTH,h=HEIGHT){
+ const out=new Uint8Array(w*h*4),valid=parts.filter(Boolean);
+ for(let j=0;j<out.length;j+=4){let r=0,g=0,b=0,a=0;for(const p of valid){r+=p[j];g+=p[j+1];b+=p[j+2];a+=p[j+3];}
+  if(a>0){out[j]=Math.round(255*r/a);out[j+1]=Math.round(255*g/a);out[j+2]=Math.round(255*b/a);out[j+3]=Math.round(255*Math.min(1,a));}
+ }
+ return out;
+}
+export function compositeDensity(groups,w=WIDTH,h=HEIGHT){return mixDensity([densityAccum(groups,w,h)],w,h);}
 const VS=`
 in vec2 a_uv;
 out vec2 v_uv;

@@ -1,3 +1,26 @@
+## v0.1.0-alpha.6-dev.2-hotfix.10 — Mixed Constellation Isolation & Diagnostics
+
+- Split commercial SGP4/LOS scheduling into FAST and BULK Workers, independent cadence and results, measured-work headroom and stale-job rejection.
+- Rate-limit density independently; exactly merge weighted coverage accumulations from separate snapshots.
+- GPU point position/velocity render with bounded visual-only ECEF prediction, matching commercial LOS line endpoints; exact sample option and rotating point-buffer slots.
+- Collapsible diagnostics with render-only bulk/all point visibility, render scale, per-lane cost/sample time and frame p95. Default all valid points and prior resolution.
+- Preserve full-record LOS, VDES, orbit, scenario and 3D controls. Native Mac FPS requires acceptance testing.
+
+## v0.1.0-alpha.6-dev.2-hotfix.9 — Maritime LOS & Mass Constellation Performance
+
+- One persistent ECEF GPU LOS line batch, cached selection and toggle handling, static route GPU batch.
+- One GPU GL_POINTS draw per active commercial network, no per-spacecraft 3D PointPrimitive objects or setters. Full-record coverage and fleet LOS preserved.
+- Worker initializes large TLE catalogs, samples every record, directly transfers compact Float32 display positions and exact LOS results. Cooperative fallback; no synchronous full-catalog refresh on selection/frame changes.
+- Add point and LOS counts to existing FPS readout and upload timing to tooltip. Preserve prior orbit worker and selection semantics.
+- Native 3D LOS/route lines are 1 px; 2D/CV fallbacks preserve compatibility but can be slower.
+
+## v0.1.0-alpha.6-dev.2-hotfix.8 — Orbit Rendering Performance
+
+- Replace synchronous SGP4 trail regeneration/Entity destruction with a dedicated orbit worker and persistent single GPU 3D line batch.
+- Keep full 121/97-point SGP4 samples, original frame semantics, VDES selection and commercial representative policy.
+- Bound stable-state refresh by both simulation and wall time; discard stale jobs, stop when disabled, time-sliced fallback on Worker failure.
+- Preserve ECEF 2D/Columbus polyline fallback; 3D native lines use portable 1-pixel width. Add orbit telemetry to existing FPS status.
+
 ## v0.1.0-alpha.6-dev.2-hotfix.7 — ECI Full Globe Compatibility
 
 - Replace ECI generic Primitive geometry splitting with one complete indexed GPU ellipsoid.

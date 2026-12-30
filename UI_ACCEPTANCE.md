@@ -1,4 +1,4 @@
-# alpha.6-dev.2-hotfix.7 PC UI acceptance checklist
+# alpha.6-dev.2-hotfix.8 PC UI acceptance checklist
 Scope: UI / operation / aesthetics / regression. Commercial catalog automation and SD-WAN are not part of this release.
 Open http://127.0.0.1:8000 after installation. Test at 1600×900 or 1920×1080, then a smaller window.
 Record PASS / FAIL and screenshot with OS, browser, version, elapsed clock, selected ECEF/ECI mode.
@@ -69,3 +69,22 @@ minimize or drag/resize as needed. JSON export is manual persistence.
 - Rotate Earth through a full simulated day, zoom and rotate the camera; no missing hemisphere, pole gap or date-line hole.
 - Change to Grid, toggle X-Ray and return to opaque. Switch ECEF/ECI twice.
 - Verify selected ship and VDES LOS/popups and commercial density unchanged.
+
+
+### Selected orbit performance (hotfix.8)
+- ECI and ECEF: All SAT, toggle Selected orbit; confirm all 16 VDES trails, individual selection and clear. At stable clock compare FPS 1×, 60×, 600×, 3600× and reverse 60×. Check current orbit sample UTC; high acceleration may show a delayed sample.
+- Activate a commercial TLE network; verify its one representative orbit and the existing full-catalog positions, coverage and vessel LOS. Toggle network/frames quickly; stale paths must disappear, stable geometry must persist between samples.
+- ECEF 2D/Columbus switches back to 3D; verify original polyline width in 2D and native line in 3D.
+- Native Windows/macOS GPU and Safari performance acceptance remain required.
+
+### Maritime LOS / dense constellation (hotfix.9)
+- With 16 VDES and six ships, compare 1×, 60×, 600×, 3600×, ECI/ECEF, Selected Ship LOS off/on. Check lines on selected vessels only; verify color and best satellite, popups/availability and handover behavior.
+- Load a 10,000+ real TLE catalog in Scenario Designer; wait for initial sample. Auto density, all SAT points, selected representative orbit, all ships + LOS/popup. Verify count, no truncation, no stray links when a network is hidden.
+- Pause: click Selected Ship LOS, All/Clear Ship, switch frame. Confirm no new commercial sample from display-only actions; the point and LOS counts update. Hover the FPS text for sample UTC and GPU upload stats.
+- With native PC hardware compare FPS, especially Safari/macOS. 2D/CV fallback is not optimized to the same degree as 3D; All individual commercial footprints may still reduce FPS.
+
+### Mixed constellation isolation (hotfix.10)
+- Load the three actual catalogs (IRIDIUM 108, ONEWEB 651, STARLINK 10,308) and default VDES 16. Start with FAST only and select all ships; enable STARLINK and confirm FAST retains independent cadence, BULK gets its own result, all valid commercial points and geometric LOS counts retained.
+- On 1×, 60×, 600× and 3,600× compare FPS, FAST/BULK interval and timestamps, Smooth vs Exact SGP4 samples. Smooth is visual-only limited to ±60 simulated seconds; extreme acceleration still steps.
+- Under Performance diagnostics change Commercial points to Hide bulk / Hide all / All points; analysis continues for all enabled networks. Set render scale 0.75, then restore 1.0. Compare FPS/Frame p95 with Auto commercial footprint, then Footprint off. Record actual GPU renderer, drawing buffer, Worker cost, sample timestamps and browser/OS.
+- Turn STARLINK off, ECI/ECEF switch, then turn it on again. Check smaller network results and LOS still available; density/point counters accurate after sample. No stale links after hide.

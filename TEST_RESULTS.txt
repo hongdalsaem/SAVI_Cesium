@@ -1,18 +1,40 @@
-SAVI-Cesium alpha.6-dev.2-hotfix.7 — ECI Full Globe Compatibility
-Base: alpha.6-dev.2-hotfix.6 SHA-256
-942c6b9f5c6291696d190d69205fa8829b34cf8bb15acd461b1cd414feaa5958
-Previous archives unchanged.
-Environment: Linux Node.js 24.24.0, headless Chromium 158, WebGL2 SwiftShader.
-PASS 49/49 Node tests, including complete UV seam and pole coverage, valid
-     16-bit indices, outward winding on both longitude hemispheres.
-PASS full-disk raster test on the new renderer: 12 grid views (six camera
-     axes at 00 UTC; equator/isometric at 06, 12 and 18 UTC), local texture
-     and actual rotation between timestamps, X-Ray and ECEF/ECI reentry.
-PASS final code quick raster regression: 00/18 UTC, local texture/rotation,
-     X-Ray, depth/pick, ECEF/ECI reentry, no page/render errors.
-ECI ellipsoid uses one full indexed GPU draw; no Cesium generic Primitive
-longitude splitting. Local texture fallback is grid. No changes to SGP4,
-network workers/density, vessel LOS, or scenario engine.
-Native Safari/macOS GPU unavailable in test environment. The user-reported
-half-globe screenshot is consistent with hemisphere geometry disappearing;
-the precise Safari root cause is not proven. Verify on native Safari.
+SAVI-Cesium alpha.6-dev.2-hotfix.10 — Mixed Constellation Isolation & Diagnostics
+Base: alpha.6-dev.2-hotfix.9 SHA-256
+5aa71cef430cd327cd1da60225cc3a72308cb81875b993caae88b2484bee12de
+Previous source archive unchanged.
+Linux, Node.js 24.24.0, headless Chromium 158, WebGL2 SwiftShader.
+
+PASS 61/61 automated Node regression tests. Additional tests verify FAST/BULK
+     classification and scheduling for 108 + 651 + 10,308, density mixtures,
+     full catalog propagation/LOS with density not due, velocity alignment,
+     bounded visual prediction (<1 km error in one synthetic LEO 60 s test;
+     not a universal ephemeris accuracy claim).
+
+PASS browser mixed-catalog regression using synthetic TLE counts matching
+     user-reported counts (not provider orbital data): 108 + 651 + 10,308,
+     total 11,067 commercial points, 16 selected VDES, 6 selected vessels.
+  - Before STARLINK: 759 commercial points; GPU drawArrays POINTS 108 and 651.
+  - Artificially delay only the BULK worker message by 1.5 seconds. Advance
+    10 simulated seconds in 10 controlled manual ticks, spaced 65 real ms.
+    FAST accepted 10 additional samples while BULK was still pending in
+    final run (8 in previous run); no global result barrier.
+  - All 11,067 valid points, actual 10,308-point GPU draw, 19 orbit paths,
+    coverage density count 11,067, LOS and popup data; 22 total LOS segments
+    at test state. Exact/smooth display, Hide bulk (759 points drawn),
+    Hide all (0 points drawn), All points, 0.75 resolutionScale; no extra
+    scientific sample requests while paused. ECI/ECEF, STARLINK hide,
+    remaining 759 point/density/LOS records retained. No browser/render errors.
+PASS additional browser Worker-blocked regression: 12,000 synthetic points,
+     density and ship LOS, orbit paths, no individual point writes and
+     no propagation requested by paused LOS/ship selection toggles.
+     Cooperative fallback, ECEF 2D/3D reentry after hide, no errors.
+
+Mac/Windows native GPU FPS and actual provider TLEs were not tested.
+The prior global scheduling issue is confirmed; a native GPU/driver/CPU
+bottleneck is not identified without actual hardware measurement. The
+buffer ring reduces the risk of write/read synchronization, not a proof of
+native frame-time improvement. Smooth is approximate visual-only motion
+limited to +/-60 simulated seconds; high acceleration can still step.
+Density and LOS/position samples are independent; density may lag by its
+2-second real minimum scheduling interval plus processing time in bulk.
+Actual sample UTC is reported. 2D/CV fallback can be slower.

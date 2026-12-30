@@ -10,7 +10,11 @@ export function setupEarth(C,v,$){
  // ECI globe is a single GPU draw command in 3D; no hemisphere splitting.
  eciGlobe(C,v,$);
  const space=()=>$('frame').value==='eci';
- function transform(p,t=v.clock.currentTime){return space()?C.Matrix3.multiplyByVector(C.Matrix3.transpose(C.Transforms.computeTemeToPseudoFixedMatrix(t),new C.Matrix3()),p,new C.Cartesian3()):p;}
+ const cachedRotation=new C.Matrix3(),cachedTime=new C.JulianDate();let rotationReady=false;
+ function transform(p,t=v.clock.currentTime){if(!space())return p;
+  if(!rotationReady||!C.JulianDate.equals(t,cachedTime)){C.JulianDate.clone(t,cachedTime);C.Matrix3.transpose(C.Transforms.computeTemeToPseudoFixedMatrix(t),cachedRotation);rotationReady=true;}
+  return C.Matrix3.multiplyByVector(cachedRotation,p,new C.Cartesian3());
+ }
  for(const e of gr){const original=e.polyline.positions.getValue(v.clock.currentTime);e.polyline.positions=new C.CallbackProperty(t=>original.map(p=>transform(p,t)),false);}
  ec.polyline.positions=new C.CallbackProperty(t=>ring(r*1.4,C.Math.toRadians(23.44),space()?null:t),false);
  function update(){const on=space()&&v.scene.mode===C.SceneMode.SCENE3D,x=$('xray').checked;v.scene.globe.show=!on;v.scene.globe.translucency.enabled=!on&&x;v.scene.globe.translucency.frontFaceAlpha=.35;}

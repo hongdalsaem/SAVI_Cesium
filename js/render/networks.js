@@ -1,82 +1,128 @@
 import {parseTLE,VDES_ID} from '../scenario/model.js';
 import {tle,MU} from '../model.js';
-import {commercialVisibility,commercialInterval} from '../simulation/commercialVisibility.js';
-import {footprintGpuLayer,densityFactor} from './footprintGpu.js';
-import {footprint} from '../model.js';
-import {coverageMode,densityLayer} from './coverageDensity.js';
-export function prepareNetworks(S,networks,epoch,state,checkDate=epoch){
+import {LANE_NAMES,laneFor,laneInterval,densityInterval,sampleDue,predictionSeconds,predictEcef} from '../simulation/networkCadence.js';
+import {commercialSample,recordFor} from '../simulation/commercialSample.js';
+import {footprintGpuLayer} from './footprintGpu.js';
+import {coverageMode,densityLayer,mixDensity} from './coverageDensity.js';
+import {orbitDescriptor} from '../simulation/orbitPaths.js';
+import {networkPointLayer} from './networkPoints.js';
+export function prepareNetworks(S,networks,epoch,state,checkDate=epoch,deferLarge=false){
  return networks.filter(n=>n.id!==VDES_ID).map(n=>{
- const raw=n.source==='tle'?parseTLE(n.tle).map(t=>{let rec=null;try{rec=S.twoline2satrec(...t.lines)}catch{}return {id:t.id,name:t.name,rec};}):Array.from({length:n.planes*n.count},(_,i)=>{
+ const parsed=n.source==='tle'?parseTLE(n.tle):null,defer=deferLarge&&parsed?.length>=1000;
+ const raw=parsed?parsed.map(t=>{if(defer)return {id:t.id,name:t.name,lines:t.lines};let rec=null;try{rec=S.twoline2satrec(...t.lines)}catch{}return {id:t.id,name:t.name,rec};}):Array.from({length:n.planes*n.count},(_,i)=>{
  const plane=Math.floor(i/n.count),s={id:'D'+(i+1),name:'Demo '+(i+1),plane,inc:n.inc,alt:n.alt,raan:360*plane/n.planes,anomaly:(360*(i%n.count)/n.count+plane*180/n.count)%360,period:2*Math.PI*Math.sqrt((6378.137+n.alt)**3/MU)};
  return {...s,rec:S.twoline2satrec(...tle(s,i,epoch))};});
  const g=S.gstime?.(checkDate);let valid=0;
- for(const s of raw){s.id='NET-'+n.id+'-'+s.id;s.period??=2*Math.PI/(s.rec?.no||NaN)*60;let q=null;if(s.rec)try{q=state(s,checkDate,g,false)}catch{}if(q)valid++;else if(n.source==='synthetic')throw Error(n.name+': propagation failed for '+s.name);}
- return {n,sats:raw,valid,shown:false};
+ for(const s of raw){s.id='NET-'+n.id+'-'+s.id;if(defer)continue;s.period??=2*Math.PI/(s.rec?.no||NaN)*60;let q=null;if(s.rec)try{q=state(s,checkDate,g,false)}catch{}if(q)valid++;else if(n.source==='synthetic')throw Error(n.name+': propagation failed for '+s.name);}
+ return {n,sats:raw,valid:defer?null:valid,shown:false,sampleFirst:-1};
  });
 }
-export function networks(C,S,v,earth,$,state,refresh,onSample=()=>{}){
- const points=v.scene.primitives.add(new C.PointPrimitiveCollection()),overlay=new C.CustomDataSource('commercial links and footprints'),orbits=new C.CustomDataSource('commercial orbits');v.dataSources.add(overlay);v.dataSources.add(orbits);
- const footprints=footprintGpuLayer(C,v,earth,$),density=densityLayer(C,v,earth,$);
- let groups=[],lastOrbit=NaN,lastWall=-Infinity,mode='individual',lastCost=0,workerCost=0,sampleTime=null,worker=null,pending=null,serial=0,latestMaritime=null,signature='',appearanceSignature='';
+export function networks(C,S,v,earth,$,state,refresh,onSample=()=>{},orbitTracks,linkLayer){
+ const points=networkPointLayer(C,v,earth,$),density=densityLayer(C,v,earth,$);
+ const lanes=LANE_NAMES.map(id=>({id,footprints:footprintGpuLayer(C,v,earth,$),groups:[],records:[],worker:null,failed:false,timer:null,pending:null,signature:null,lastWall:-Infinity,lastMs:NaN,lastDensityWall:-Infinity,sampleMs:null,densityMs:null,accum:null,densityCount:0,count:0,workMs:0,interval:50,requests:0,accepted:0,discarded:0,los:[]}));
+ let groups=[],groupById=new Map(),shipById=new Map(),mode='individual',lastCost=0,latestMaritime=null,serial=0;
  const css=n=>C.Color.fromCssColorString(n.color);
- const pointRotation=new C.Matrix3(),pointMatrix=new C.Matrix4();
- function syncFrame(){if(earth.space()){C.Matrix3.transpose(C.Transforms.computeTemeToPseudoFixedMatrix(v.clock.currentTime),pointRotation);C.Matrix4.fromRotationTranslation(pointRotation,C.Cartesian3.ZERO,pointMatrix);}else C.Matrix4.clone(C.Matrix4.IDENTITY,pointMatrix);points.modelMatrix=pointMatrix;}
- v.scene.preUpdate.addEventListener(syncFrame);
- function startWorker(){if(worker)worker.terminate();worker=null;pending=null;if(groups.reduce((n,g)=>n+g.sats.length,0)<1000)return;
-  try{const w=new Worker('/js/simulation/commercialWorker.js');worker=w;w.onmessage=e=>{if(worker!==w)return;const m=e.data;if(m.type==='error'){failWorker(m.message);return;}if(m.type==='sample')consume(m);};w.onerror=e=>{if(worker===w)failWorker(e.message);};w.postMessage({type:'init',groups:groups.map(g=>({id:g.n.id,el:g.n.el,color:css(g.n),recs:g.sats.map(s=>s.rec)}))});}catch(e){failWorker(e.message);}
+ const active=lane=>lane.groups.filter(g=>g.n.enabled&&g.sats.length);
+ function stop(l){l.worker?.terminate();l.worker=null;if(l.timer!==null)clearTimeout(l.timer);l.timer=null;l.pending=null;}
+ function startWorker(l){stop(l);l.failed=false;if(!l.records.some(g=>g.records.length))return;
+  try{const w=new Worker('/js/simulation/commercialWorker.js');l.worker=w;w.onmessage=e=>{if(l.worker!==w)return;const m=e.data;if(m.type==='error'){failWorker(l,m.message);return;}if(m.type==='sample')consume(l,m);};w.onerror=e=>{if(l.worker===w)failWorker(l,e.message);};w.postMessage({type:'init',groups:l.records});}
+  catch(e){failWorker(l,e.message,false);}
  }
- function failWorker(message){console.warn('Commercial worker unavailable; falling back to main thread:',message);worker?.terminate();worker=null;pending=null;workerCost=0;lastWall=-Infinity;if(latestMaritime)setTimeout(()=>{if(!worker&&latestMaritime)update(C.JulianDate.toDate(v.clock.currentTime),latestMaritime,true)},0);}
- function hideDisabled(){for(const g of groups)if(!g.n.enabled&&g.shown){for(const s of g.sats){s.point.show=false;s.state=null;}g.shown=false;}}
- function setPosition(s,xyz,i){const k=3*i,ok=Number.isFinite(xyz[k]);s.point.show=ok;if(!ok){s.state=null;return;}s.cart??=new C.Cartesian3();s.cart.x=xyz[k];s.cart.y=xyz[k+1];s.cart.z=xyz[k+2];s.point.position=s.cart;s.state={cart:s.cart};}
- function consume(m){
-  const job=pending;if(!job||job.id!==m.id)return;pending=null;workerCost=m.workerMs;
-  if(job.signature!==signature||job.maritime!==latestMaritime){lastWall=-Infinity;update(C.JulianDate.toDate(v.clock.currentTime),latestMaritime,true);return;}
-  const start=performance.now(),maritime=latestMaritime,info=new Map(maritime.ships.map(s=>[s,[]])),byId=new Map(groups.map(g=>[g.n.id,g]));
-  overlay.entities.removeAll();for(const pos of m.positions){const g=byId.get(pos.id);if(!g?.n.enabled)continue;g.shown=true;for(let i=0;i<g.sats.length;i++)setPosition(g.sats[i],pos.xyz,i);if(g.valid!==pos.valid){g.valid=pos.valid;updateCount(g);}}
-  for(const row of m.los){const g=byId.get(row.network),ship=maritime.ships.find(s=>s.id===row.ship);if(!g?.n.enabled||!ship)continue;const n=g.n,best=row.best,col=css(n);info.get(ship).push(n.name+(n.source==='synthetic'?' [DEMO]':'')+': '+(!row.valid?'NO DATA':best?'LOS · '+row.count+' · EL '+best.e.toFixed(0)+'°':'NO LOS'));const sat=best&&g.sats[best.index];if(sat?.state&&maritime.chosen.has(ship.id)&&$('links').checked)overlay.entities.add({polyline:{positions:[ship.position,earth.transform(sat.cart)],arcType:C.ArcType.NONE,width:2,material:col}});}
-  for(const [s,lines] of info)maritime.networkInfo(s,lines.join('\n'));
-  footprints.setPacked(m.packed,m.ms);density.setPixels(m.pixels,m.densityCount);updateOrbits(new Date(m.ms),job.force);
-  lastCost=performance.now()-start;sampleTime=m.ms;onSample();
+ function failWorker(l,message,schedule=true){console.warn('Commercial '+l.id+' Worker unavailable; time-sliced fallback:',message);stop(l);l.failed=true;l.lastWall=-Infinity;l.lastMs=NaN;l.lastDensityWall=-Infinity;if(schedule&&latestMaritime)update(C.JulianDate.toDate(v.clock.currentTime),latestMaritime);}
+ function updateLinks(){
+  const links=[],ms=+C.JulianDate.toDate(v.clock.currentTime),smooth=$('networkMotion')?.value!=='exact';
+  if($('links').checked&&latestMaritime?.chosen.size){
+   for(const l of lanes)for(const row of l.los){if(!latestMaritime.chosen.has(row.ship))continue;const g=groupById.get(row.network),ship=shipById.get(row.ship);
+    if(!g?.n.enabled||!ship?.ecefPosition||!row.best)continue;
+    const dt=predictionSeconds(ms,l.sampleMs,smooth),xyz=predictEcef(row.best.xyz,row.best.velocity,dt);
+    links.push({id:g.n.id+'-'+ship.id,from:ship.ecefPosition,to:new C.Cartesian3(...xyz),color:css(g.n)});
+   }
+  }
+  linkLayer?.setCommercial(links);
  }
-
- function updateCount(g){if(!g.countLabel)return;const n=g.sats.length,valid=g.valid;g.countLabel.textContent=n?(g.n.source==='synthetic'?'DEMO ':'')+(valid<n?valid+'/'+n:n):'No TLE';g.countLabel.title=n?(valid<n?(n-valid)+' records currently cannot be propagated; retained in catalog':n+' catalog records'):'No TLE';g.countLabel.classList.toggle('ready',n>0&&valid===n);g.countLabel.classList.toggle('catalogWarning',valid<n);}
- function list(){const host=$('networkList');host.replaceChildren();for(const g of groups){const row=document.createElement('div');row.className='networkRow';const sw=document.createElement('span');sw.className='networkSwatch';sw.style.background=g.n.color;const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=g.n.enabled&&g.sats.length>0;c.disabled=!g.sats.length;c.title=g.sats.length?'Show/hide network':'Load a TLE or synthetic demo in Scenario Designer';c.onchange=()=>{g.n.enabled=c.checked;lastOrbit=NaN;refresh()};l.append(c,g.n.name);const count=document.createElement('span');count.className='networkCount';g.countLabel=count;updateCount(g);row.append(sw,l,count);host.append(row);}}
- function replace(prepared){groups=prepared;footprints.clear();density.clear();points.removeAll();overlay.entities.removeAll();orbits.entities.removeAll();lastOrbit=NaN;lastWall=-Infinity;for(const g of groups){g.shown=false;const color=css(g.n),pixelSize=g.sats.length>=1000?3:5;for(const s of g.sats)s.point=points.add({position:C.Cartesian3.ZERO,pixelSize,color,show:false});}list();startWorker();}
- function update(date,maritime,force=false){
- const wall=performance.now(),activeCount=groups.reduce((n,g)=>n+(g.n.enabled?g.sats.length:0),0);
- latestMaritime=maritime;mode=coverageMode($('commercialFootprints').value,activeCount);
- const sig=JSON.stringify([groups.filter(g=>g.n.enabled).map(g=>g.n.id),mode,$('coverage').checked,$('frame').value,$('links').checked,[...maritime.chosen]]);
- const appearance=JSON.stringify([groups.filter(g=>g.n.enabled).map(g=>g.n.id),mode,$('coverage').checked]);if(appearance!==appearanceSignature){appearanceSignature=appearance;footprints.clear();density.clear();hideDisabled();}
- if(sig!==signature){signature=sig;force=true;overlay.entities.removeAll();}
- if(worker&&activeCount>=1000){
-  if(pending){if(force)pending.signature='stale';return;}
-  if(!force&&wall-lastWall<commercialInterval(activeCount))return;
-  lastWall=wall;const id=++serial;pending={id,signature,maritime,force};
-  worker.postMessage({type:'sample',id,ms:+date,enabled:groups.filter(g=>g.n.enabled).map(g=>g.n.id),mode,coverage:$('coverage').checked,ships:maritime.ships.filter(s=>s.geo).map(s=>({id:s.id,geo:s.geo}))});return;
+ function publishInfo(maritime){
+  if(!maritime)return;
+  const info=new Map(maritime.ships.map(s=>[s.id,[]])),rows=new Map();
+  for(const l of lanes)for(const row of l.los){if(!rows.has(row.network))rows.set(row.network,[]);rows.get(row.network).push(row);}
+  for(const g of groups){if(!g.n.enabled)continue;
+   for(const row of rows.get(g.n.id)||[]){if(!info.has(row.ship))continue;const n=g.n,best=row.best;info.get(row.ship).push(n.name+(n.source==='synthetic'?' [DEMO]':'')+': '+(!row.valid?'NO DATA':best?'LOS · '+row.count+' · EL '+best.e.toFixed(0)+'°':'NO LOS'));}
+  }
+  for(const s of maritime.ships)maritime.networkInfo(s,info.get(s.id).join('\n'));
  }
- if(pending){pending.signature='stale';return;}
- if(!force&&wall-lastWall<commercialInterval(activeCount))return;
- workerCost=0;const start=performance.now();lastWall=wall;overlay.entities.removeAll();const entries=[],densityGroups=[];const info=new Map(maritime.ships.map(s=>[s,[]])),ms=+date,gstime=S.gstime(date);
- 
- for(const g of groups){const n=g.n,col=css(n),sats=g.sats;
- if(!n.enabled){if(g.shown)for(const s of sats){s.point.show=false;s.state=null;}g.shown=false;continue;}
- g.shown=true;let valid=0;
- for(const s of sats){s.state=null;if(s.rec)try{s.state=state(s,date,gstime,false)}catch{}s.point.show=!!s.state;if(s.state){valid++;s.point.position=s.state.cart;}}
- if(valid!==g.valid){g.valid=valid;updateCount(g);}
- if($('coverage').checked&&mode!=='off'){const caps=[];for(const s of sats){if(!s.state)continue;s.state.geo??=S.eciToGeodetic(s.state.teme,gstime);const q=s.state.geo,angle=footprint(q.height,n.el);if(!(angle>0&&q.height>0))continue;if(mode==='density')caps.push({lat:q.latitude,lon:q.longitude,angle});else entries.push({q:s.state,mask:n.el,color:col,density:densityFactor(valid,angle)});}if(caps.length)densityGroups.push({color:col,caps});}
- for(const ship of maritime.ships){if(!ship.geo)continue;const {count,best}=commercialVisibility(S,ship.geo,sats,n.el);info.get(ship).push(n.name+(n.source==='synthetic'?' [DEMO]':'')+': '+(!valid?'NO DATA':best?'LOS · '+count+' · EL '+best.e.toFixed(0)+'°':'NO LOS'));
- if(best&&maritime.chosen.has(ship.id)){if($('links').checked)overlay.entities.add({polyline:{positions:[ship.position,earth.transform(best.s.state.cart)],arcType:C.ArcType.NONE,width:2,material:col}});}}
-
+ function mergeCoverage(){const n=lanes.reduce((sum,l)=>sum+l.densityCount,0);if(n)density.setPixels(mixDensity(lanes.map(l=>l.accum)),n);else density.clear();}
+ function clearCoverage(l){l.footprints.clear();l.densityCount=0;l.accum=null;l.densityMs=null;l.lastDensityWall=-Infinity;}
+ function consume(l,m){
+  const job=l.pending;if(!job||job.id!==m.id)return;l.pending=null;l.workMs=m.workerMs;
+  if(job.signature!==l.signature||job.maritime!==latestMaritime){l.discarded++;l.lastWall=-Infinity;l.lastMs=NaN;l.lastDensityWall=-Infinity;if(latestMaritime)update(C.JulianDate.toDate(v.clock.currentTime),latestMaritime);return;}
+  const start=performance.now();
+  for(const pos of m.positions){const g=groupById.get(pos.id);if(!g?.n.enabled)continue;
+   g.shown=true;g.sampleFirst=pos.first;points.set(g.n.id,pos,css(g.n),g.sats.length>=1000?3:5,m.ms);
+   if(g.valid!==pos.valid){g.valid=pos.valid;updateCount(g);}
+  }
+  l.los=m.los;l.sampleMs=m.ms;l.accepted++;l.footprints.setPacked(m.packed,m.ms);
+  if(m.densityUpdated){l.accum=m.accum;l.densityCount=m.densityCount;l.densityMs=m.ms;mergeCoverage();}
+  publishInfo(latestMaritime);updateLinks();syncOrbitSelection();
+  lastCost=performance.now()-start;onSample();v.scene.requestRender();
  }
- footprints.set(entries,date);if(mode==='density')density.set(densityGroups);else density.clear();
- for(const [s,lines] of info)maritime.networkInfo(s,lines.join('\n'));
- updateOrbits(date,force);
- lastCost=performance.now()-start;sampleTime=+date;onSample();
+ function updateCount(g){if(!g.countLabel)return;const n=g.sats.length,valid=g.valid;
+  g.countLabel.textContent=n?(g.n.source==='synthetic'?'DEMO ':'')+(valid===null?n+' …':valid<n?valid+'/'+n:n):'No TLE';
+  g.countLabel.title=n?(valid===null?n+' catalog records · awaiting first propagation':valid<n?(n-valid)+' records currently cannot be propagated; retained in catalog':n+' catalog records'):'No TLE';
+  g.countLabel.classList.toggle('ready',n>0&&valid===n);g.countLabel.classList.toggle('catalogWarning',valid!==null&&valid<n);
  }
- function updateOrbits(date,force){const ms=+date; if(force||!Number.isFinite(lastOrbit)||Math.abs(ms-lastOrbit)>30000){lastOrbit=ms;orbits.entities.removeAll();if($('orbit').checked)for(const g of groups.filter(x=>x.n.enabled)){
- const sample=g.n.source==='synthetic'?g.sats.filter(s=>s.plane!=null&&s===g.sats.find(x=>x.plane===s.plane)):g.sats.filter(s=>s.state).slice(0,1);
- for(const s of sample){if(!Number.isFinite(s.period))continue;const path=[];for(let i=0;i<=96;i++){let p=null;try{p=state(s,new Date(ms+(i/96-.5)*s.period*1000),undefined,false)}catch{}if(!p)break;path.push(earth.space()?new C.Cartesian3(p.teme.x*1000,p.teme.y*1000,p.teme.z*1000):p.cart);}if(path.length===97)orbits.entities.add({polyline:{positions:path,arcType:C.ArcType.NONE,width:1,material:css(g.n).withAlpha(.6)}});}
- }}
-}
- return {replace,update,footprintCount:()=>footprints.count+density.count,footprintMode:()=>mode,lastCost:()=>lastCost,workerCost:()=>workerCost,workerActive:()=>!!worker&&workerCost>0,sampleTime:()=>sampleTime};
+ function list(){const host=$('networkList');host.replaceChildren();for(const g of groups){const row=document.createElement('div');row.className='networkRow';const sw=document.createElement('span');sw.className='networkSwatch';sw.style.background=g.n.color;const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=g.n.enabled&&g.sats.length>0;c.disabled=!g.sats.length;c.title=g.sats.length?'Show/hide network':'Load a TLE or synthetic demo in Scenario Designer';c.onchange=()=>{g.n.enabled=c.checked;refresh()};l.append(c,g.n.name);const count=document.createElement('span');count.className='networkCount';g.countLabel=count;updateCount(g);row.append(sw,l,count);host.append(row);}}
+ function replace(prepared){
+  for(const l of lanes){stop(l);clearCoverage(l);l.los=[];l.signature=null;l.sampleMs=null;l.lastWall=-Infinity;l.lastMs=NaN;l.workMs=0;l.count=0;}
+  groups=prepared;groupById=new Map(groups.map(g=>[g.n.id,g]));density.clear();points.clear();linkLayer?.setCommercial([]);orbitTracks?.setCommercial([]);
+  for(const g of groups){g.shown=false;g.sampleFirst=-1;const first=new Map();if(g.n.source==='synthetic')for(const s of g.sats)if(!first.has(s.plane))first.set(s.plane,s);g.orbitRepresentatives=[...first.values()];}
+  for(const l of lanes){l.groups=groups.filter(g=>laneFor(g.sats.length)===l.id);l.records=l.groups.map(g=>({id:g.n.id,el:g.n.el,color:css(g.n),records:g.sats.map(s=>({rec:s.rec,lines:s.lines}))}));}
+  for(const l of lanes)startWorker(l);
+  list();syncOrbitSelection();
+ }
+ function cooperate(l,message,job){
+  const iterator=commercialSample(S,l.records,message);
+  function slice(){
+   l.timer=null;if(l.pending!==job)return;
+   if(job.signature!==l.signature||job.maritime!==latestMaritime){l.pending=null;l.discarded++;l.lastWall=-Infinity;l.lastMs=NaN;l.lastDensityWall=-Infinity;update(C.JulianDate.toDate(v.clock.currentTime),latestMaritime);return;}
+   try{const end=performance.now()+4;let r;do{r=iterator.next();if(r.done){consume(l,r.value);return;}}while(performance.now()<end);l.timer=setTimeout(slice,0);}
+   catch(e){console.error('Commercial fallback sample failed',e);l.pending=null;l.lastWall=performance.now();}
+  }
+  l.timer=setTimeout(slice,0);
+ }
+ function update(date,maritime,forceTime=false){
+  const wall=performance.now(),ms=+date,shipChanged=latestMaritime!==maritime;latestMaritime=maritime;
+  if(shipChanged)shipById=new Map(maritime.ships.map(s=>[s.id,s]));
+  const count=lanes.reduce((n,l)=>n+active(l).reduce((m,g)=>m+g.sats.length,0),0);mode=coverageMode($('commercialFootprints').value,count);
+  const coverage=$('coverage').checked;let changed=false;
+  for(const l of lanes){
+   const enabled=active(l),ids=enabled.map(g=>g.n.id),n=enabled.reduce((sum,g)=>sum+g.sats.length,0);
+   l.count=n;l.interval=laneInterval(n,l.workMs);
+   const sig=JSON.stringify([ids,mode,coverage]);
+   if(sig!==l.signature||shipChanged||forceTime){
+    const configChanged=sig!==l.signature;l.signature=sig;l.lastWall=-Infinity;l.lastMs=NaN;l.lastDensityWall=-Infinity;if(l.pending)l.pending.signature='stale';
+    if(configChanged){clearCoverage(l);for(const g of l.groups)if(!g.n.enabled){points.hide(g.n.id);g.shown=false;g.sampleFirst=-1;}l.los=l.los.filter(r=>ids.includes(r.network));changed=true;}
+    if(shipChanged||forceTime){l.los=[];changed=true;}
+    if(!n){l.sampleMs=null;l.workMs=0;}
+   }
+   if(!n||l.pending||!sampleDue(ms,wall,l.lastMs,l.lastWall,l.interval))continue;
+   const densityDue=coverage&&mode==='density'&&wall-l.lastDensityWall>=densityInterval(n);
+   if(densityDue)l.lastDensityWall=wall;
+   l.lastWall=wall;l.lastMs=ms;const id=++serial,job={id,signature:l.signature,maritime};l.pending=job;l.requests++;
+   const message={type:'sample',id,ms,enabled:ids,mode,coverage,densityDue,mixDensity:true,ships:maritime.ships.filter(s=>s.geo).map(s=>({id:s.id,geo:s.geo}))};
+   if(l.worker){try{l.worker.postMessage(message);}catch(e){failWorker(l,e.message);}}
+   else cooperate(l,message,job);
+  }
+  if(changed){mergeCoverage();publishInfo(maritime);syncOrbitSelection();}
+  updateLinks();
+ }
+ function syncOrbitSelection(){
+  if(!orbitTracks)return;const list=[];
+  for(const g of groups){if(!g.n.enabled)continue;
+   const sample=g.n.source==='synthetic'?g.orbitRepresentatives:[g.sats[g.sampleFirst]].filter(Boolean);
+   for(const s of sample){const rec=recordFor(S,s);if(!rec)continue;s.period??=2*Math.PI/rec.no*60;if(Number.isFinite(s.period))list.push(orbitDescriptor(s,css(g.n).withAlpha(.6),96,1));}
+  }
+  orbitTracks.setCommercial(list);
+ }
+ const sampleTime=()=>{const t=lanes.filter(l=>l.count&&l.sampleMs!==null).map(l=>l.sampleMs);return t.length?Math.min(...t):null;};
+ return {replace,update,refreshLinks:updateLinks,footprintCount:()=>lanes.reduce((n,l)=>n+l.footprints.count,0)+density.count,footprintMode:()=>mode,lastCost:()=>lastCost,workerCost:()=>Math.max(...lanes.map(l=>l.workMs)),workerActive:()=>lanes.some(l=>l.worker&&l.count&&l.workMs>0),sampleTime,
+  stats:()=>({...points.stats(),requests:lanes.reduce((n,l)=>n+l.requests,0),accepted:lanes.reduce((n,l)=>n+l.accepted,0),discarded:lanes.reduce((n,l)=>n+l.discarded,0),pending:lanes.some(l=>!!l.pending),workerFailed:lanes.some(l=>l.failed&&l.count),worker:lanes.some(l=>l.worker&&l.count),sampleTime:sampleTime(),lanes:lanes.map(l=>({id:l.id,count:l.count,interval:l.interval,cost:l.workMs,sampleMs:l.sampleMs,densityMs:l.densityMs,pending:!!l.pending,worker:!!l.worker,fallback:l.failed,accepted:l.accepted,requests:l.requests}))})};
 }
